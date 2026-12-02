@@ -76,14 +76,15 @@ test('pins a title of the last response or selection, jumps to it, and unpins on
   await ui.unmount()
 })
 
-test('pins a created PR, unpins it once merged; curator adds and removes threads', async ($, on) => {
+test('pins a created PR, unpins it once merged; curator pins one item per section and anchors each where stated', async ($, on) => {
   const URL = 'https://github.com/acme/app/pull/42'
   let prState = 'OPEN'
   let curatorReply = '{"add":[],"remove":[]}'
+  const curatorPrompts: string[] = []
 
   on('clock.now', () => ({ value: 1000 }))
   on('session.id', () => ({ value: 's1' }))
-  fakeStore(on)
+  const data = fakeStore(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
   on('process.run', (_$, e) =>
@@ -91,9 +92,15 @@ test('pins a created PR, unpins it once merged; curator adds and removes threads
       ? { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ number: 42, title: 'Add flag', state: prState, url: URL, reviews: [], comments: [] }) } }
       : { value: { exitCode: 0, stderr: '', stdout: 'me\n' } },
   )
-  on('model.complete', () => ({ value: { isAnswered: true, text: curatorReply, usage } }))
+  on('model.complete', (_$, e) => (curatorPrompts.push(e.prompt), { value: { isAnswered: true, text: curatorReply, usage } }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
-  on('session.messages', () => ({ value: [{ role: 'assistant', text: 'B is…', toolUses: [], uuid: 'm9' }] }))
+  on('session.messages', () => ({
+    value: [
+      { role: 'assistant', text: 'A. Docs gaps to post.\nB. Prompt diff v14 to v17.\n[Q1] Post A as PR comments?', toolUses: [], uuid: 'm1' },
+      { role: 'user', text: 'so what remains is I review B and D', toolUses: [], uuid: 'u2' },
+      { role: 'assistant', text: 'Yes, B and D.', toolUses: [], uuid: 'm3' },
+    ],
+  }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('tool.call', (_$, e) => ({ result: {}, text: e.command.includes('create') ? `Created ${URL}` : 'ok' }))
 
@@ -102,17 +109,37 @@ test('pins a created PR, unpins it once merged; curator adds and removes threads
   await $.tool.call({ tool: 'Bash', command: 'gh pr create --title "Add flag"' })
   let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Markdown' }))?.props.text).toBe(`[#42 Add flag](${URL})`)
-  expect(await ui.find({ type: 'Text', text: 'Open PR' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Open PRs' })).toBeDefined()
   await ui.unmount()
 
-  // User jumps to topic B while A is unfinished: the curator pins A.
-  curatorReply = '{"add":[{"kind":"thread","text":"A: flag added, canary rollout next"}],"remove":[]}'
-  await $.turn.start({ turnId: 't1', text: 'now explain B' })
-  await $.turn.complete({ turnId: 't1', answer: 'B is…', durationMs: 1, isAborted: false, reason: 'answer' })
+  // A multi-part reply: one pin per section, each anchored on the message its source words come from.
+  curatorReply = JSON.stringify({
+    add: [
+      { kind: 'decision', text: 'Decide: post A as PR comments', source: 'Post A as PR comments' },
+      { kind: 'open', text: 'Review B: prompt diff', source: 'Prompt diff v14 to v17' },
+      { kind: 'open', text: 'Review D', source: 'what remains is I review B and D' },
+      { kind: 'open', text: 'No source', source: '' },
+    ],
+    remove: [],
+  })
+  await $.turn.start({ turnId: 't1', text: 'review his PR' })
+  await $.turn.complete({ turnId: 't1', answer: 'A. … [Q1] Post A as PR comments?', durationMs: 1, isAborted: false, reason: 'answer' })
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: 'Unfinished' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'A: flag added, canary rollout next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Needs decision' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Open items' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Review B: prompt diff' })).toBeDefined()
   await ui.unmount()
+  const anchors = Object.fromEntries(((data.get('session:s1') as any).board as any[]).map(pin => [pin.text, pin.anchor]))
+  expect(anchors['Decide: post A as PR comments']).toBe('m1')
+  expect(anchors['Review B: prompt diff']).toBe('m1')
+  expect(anchors['Review D']).toBe('u2')
+  expect(anchors['No source']).toBe('m3') // no source: the latest reply
+
+  // "yes" answers the question at the end of the previous reply, which the curator now sees.
+  curatorReply = '{"add":[],"remove":[]}'
+  await $.turn.start({ turnId: 't3', text: 'yes' })
+  await $.turn.complete({ turnId: 't3', answer: 'Posted.', durationMs: 1, isAborted: false, reason: 'answer' })
+  expect(curatorPrompts.at(-1)).toContain("End of the assistant's previous reply (the latest user prompt answers it):\nA. … [Q1] Post A as PR comments?")
 
   // Subagent turns are ignored.
   curatorReply = '{"add":[{"kind":"decision","text":"should not appear"}],"remove":[]}'
@@ -122,9 +149,9 @@ test('pins a created PR, unpins it once merged; curator adds and removes threads
   prState = 'MERGED'
   await $.tool.call({ tool: 'Bash', command: 'gh pr merge 42 --squash' })
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: 'Open PR' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'Needs decision' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'Unfinished' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Open PRs' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'should not appear' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Open items' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -221,6 +248,7 @@ test('a resumed conversation gets its saved pins and auto-pin back; /pin-clear a
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: 'A: canary step next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Open items' })).toBeDefined() // saved as 'thread' before 0.12
   expect(await ui.find({ type: 'Text', text: 'auto-pin on' })).toBeDefined()
   await ui.unmount()
 

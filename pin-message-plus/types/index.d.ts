@@ -1,4 +1,4 @@
-export type PinKind = 'manual' | 'pr' | 'review' | 'decision' | 'thread'
+export type PinKind = 'manual' | 'pr' | 'review' | 'decision' | 'open'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 

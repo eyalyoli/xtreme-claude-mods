@@ -5,7 +5,7 @@ import type { Finding, Pin, PinKind, Recap, Review, Severity } from '../types'
 
 const PANE = 'pins'
 const POLL_MS = 3 * 60 * 1000
-const MAX_THREADS = 3
+const MAX_OPEN = 8
 const MAX_DECISIONS = 5
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/
 const REVIEW_HINT = /\breview|\baudit/i
@@ -29,10 +29,10 @@ const oneLine = (text: string, limit = 200) => {
 }
 
 const LABELS: Record<PinKind, string> = {
-  pr: 'Open PR',
+  pr: 'Open PRs',
   review: 'In review',
   decision: 'Needs decision',
-  thread: 'Unfinished',
+  open: 'Open items',
   manual: 'Pinned',
 }
 
@@ -55,19 +55,27 @@ const reviewStatus = (review: Review) => {
   return `round ${review.rounds} · ${SEVERITY_ICON[highest]} highest: ${highest} · ${open.length}/${total} open`
 }
 
-const CURATOR_SYSTEM = `You maintain a short "pinned" board beside a coding conversation.
-You manage two kinds of pins:
-- "decision": something waiting on the USER's decision (e.g. a review finding that needs a call, a question the assistant asked the user, a choice between options).
-- "thread": a topic the conversation left UNFINISHED because the user switched to a different topic. Pin where topic A stopped when the user's new prompt moves to topic B before A was finished.
-You also mark open code-review findings as fixed when the assistant's latest reply shows they were fixed (or deliberately dismissed).
-Rules:
-- Remove a decision pin once the conversation shows it was decided.
-- Remove a thread pin once the conversation returns to that topic or it is finished.
-- Do not pin PR openings or review results; they are tracked separately.
-- Do not pin normal progress, finished work, or the current topic.
-- Most turns need no change. Prefer no change over a weak pin.
-- Each pin text is a short title: 3-8 words, max 60 characters, like a heading (e.g. "Decide: keep retry in sync job").
-Reply with JSON only: {"add":[{"kind":"decision"|"thread","text":"..."}],"remove":["<pin id>"],"fixed":["<finding id>"]}`
+const CURATOR_SYSTEM = `You keep a short board of OPEN ITEMS beside a working conversation between a user and an assistant, so the user can see at a glance what is still open for them.
+Pin kinds:
+- "decision": a question or choice the assistant put to the USER and is waiting on, e.g. "[Q1] Do you want X or Y?", "Should I go ahead with X?".
+- "open": work still open for the user. Only these: (1) items the USER says remain or wants to come back to ("what remains is X", "we still need Y", "we'll talk about Z later"); (2) the parts of a multi-part reply (sections A, B, C... or a numbered list of things to review or act on) the user has not handled yet; (3) a topic the user left unfinished by switching to another one.
+Adding:
+- ONE pin per item. A reply whose sections A, B, C each need the user's review or action gives one "open" pin per section, never one pin for the whole reply.
+- Do not pin the assistant's own side remarks, caveats, ideas or findings unless they are put to the user as a question.
+- Do not pin finished work, an explanation the user asked for and got, or a PR being opened (PRs are tracked separately).
+- Never add a pin that duplicates an existing one, even worded differently.
+Removing:
+- Remove a "decision" pin as soon as the user answers it in any way: yes, no, a different choice, or a new instruction that settles it.
+- Remove an "open" pin when the exchange shows that item done, covered, or dropped by the user.
+- Remove ONLY the pins whose own item was closed. A change of direction, a "no", or a new task does not close the other pins: keep them.
+- When the user states what remains, make the board match what they said: remove pins they did not list.
+Code review:
+- You also get the open code-review findings: mark one fixed when the assistant's latest reply shows it was fixed or deliberately dismissed.
+Format:
+- "text": a short title naming the item, 3-8 words, max 60 characters (e.g. "Review B: prompt diff v14→v17", "Decide: post A1–A7 or hand off").
+- "source": 2-6 distinctive words copied verbatim from the message where the item is stated, so it can be found again.
+- Most turns need no change.
+Reply with JSON only: {"add":[{"kind":"decision"|"open","text":"...","source":"..."}],"remove":["<pin id>"],"fixed":["<finding id>"]}`
 
 const EXTRACT_SYSTEM = `You read the report of a code reviewer (a subagent, /code-review, or Codex).
 Extract its findings. Severity scale: critical, high, medium, low. Map the reviewer's own words: blocker/critical -> critical; important/major/bug -> high; medium/moderate/pre-existing -> medium; minor/nit/style -> low.
@@ -84,15 +92,15 @@ const jsonOf = (text: string): Record<string, unknown> | undefined => {
   }
 }
 
-type CuratorOps = { add: { kind: PinKind; text: string }[]; remove: string[]; fixed: string[] }
+type CuratorOps = { add: { kind: 'decision' | 'open'; text: string; source: string }[]; remove: string[]; fixed: string[] }
 
 const parseOps = (text: string): CuratorOps => {
   const raw = jsonOf(text) ?? {}
   const strings = (value: unknown) => (Array.isArray(value) ? value.filter(one => typeof one === 'string') : [])
   return {
-    add: (Array.isArray(raw.add) ? raw.add : []).filter(
-      one => (one?.kind === 'decision' || one?.kind === 'thread') && typeof one.text === 'string',
-    ),
+    add: (Array.isArray(raw.add) ? raw.add : [])
+      .filter(one => (one?.kind === 'decision' || one?.kind === 'open') && typeof one.text === 'string')
+      .map(one => ({ kind: one.kind, text: one.text, source: typeof one.source === 'string' ? one.source : '' })),
     remove: strings(raw.remove),
     fixed: strings(raw.fixed),
   }
@@ -103,6 +111,8 @@ type PrView = { number: number; title: string; state: 'OPEN' | 'CLOSED' | 'MERGE
 // The prompt each main-loop turn started with; the one before it; the turn running now.
 const prompts = new Map<string, string>()
 let lastPrompt = ''
+// The previous main-loop answer: the question a short "yes" or "no" answers is at its end.
+let lastAnswer = ''
 let currentTurn = ''
 let seq = 0
 // /pin-find's last query and which of its matches it showed.
@@ -138,7 +148,8 @@ const save = async ($: Engine) => {
 const restore = async ($: Engine) => {
   const saved = (await $.store.get(`${SAVED_PREFIX}${await $.session.id()}`)) as Saved | undefined
   if (!saved || (await read($, board)).length > 0) return false
-  await update($, board, () => saved.board)
+  // Boards saved before 0.12 called open items 'thread'.
+  await update($, board, () => saved.board.map(pin => ((pin.kind as string) === 'thread' ? { ...pin, kind: 'open' } : pin)))
   await update($, autopin, () => saved.autopin)
   await update($, recap, () => saved.recap ?? null)
   return saved.board.length > 0 || Boolean(saved.recap)
@@ -232,6 +243,9 @@ const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''
 
 type Row = { role: string; text: string; uuid?: string }
 
+// What /pin and /pin-find search: messages with text, slash-command rows left out.
+const isSearchable = (one: Row) => one.text.trim() !== '' && !(one.role === 'user' && /^\s*(\/|<command-)/.test(one.text))
+
 const findSelection = (rows: readonly Row[], selected: string) => {
   const needle = bare(selected).slice(0, 120)
   return needle === '' ? undefined : [...rows].reverse().find(one => bare(one.text).includes(needle))
@@ -280,6 +294,14 @@ const fuzzyFind = (rows: readonly Row[], query: string) => {
     .filter(one => one.score >= needed && one.row.uuid)
     .sort((a, b) => b.score - a.score || b.index - a.index)
     .map(one => one.row)
+}
+
+// Where each new item is stated: the message its source words best match, else the latest reply.
+const sourceAnchors = async ($: Engine, sources: readonly string[]) => {
+  const rows = await $.session.messages({ last: SEARCH_DEPTH })
+  const searchable = Array.isArray(rows) ? rows.filter(isSearchable) : []
+  const fallback = await lastReplyAnchor($)
+  return sources.map(source => (source.trim() ? fuzzyFind(searchable, source)[0]?.uuid : undefined) ?? fallback)
 }
 
 const showPane = ($: Engine) => $.ui.open({ id: PANE, title: 'Pinned' })
@@ -403,7 +425,7 @@ export const register: Register = on => {
     })
     await $.command.register({
       name: 'pin-auto',
-      description: 'Toggle auto-pinning of PRs, review status, pending decisions and unfinished threads (on | off)',
+      description: 'Toggle auto-pinning of PRs, review status, pending decisions and open items (on | off)',
       argumentHint: '[on|off]',
     })
     await $.command.register({
@@ -430,7 +452,7 @@ export const register: Register = on => {
     const rows = await $.session.messages({ last: SEARCH_DEPTH })
     // Slash commands (this /pin among them) are rows too: never a match.
     const messages = (Array.isArray(rows) ? rows : []).filter(
-      one => one.text.trim() !== '' && !(one.role === 'user' && /^\s*(\/|<command-)/.test(one.text)),
+      isSearchable,
     )
 
     // Newest first: a selection's own message, the newest holding every word, else the last reply.
@@ -465,7 +487,7 @@ export const register: Register = on => {
 
     const rows = await $.session.messages({ last: SEARCH_DEPTH })
     const messages = (Array.isArray(rows) ? rows : []).filter(
-      one => one.text.trim() !== '' && !(one.role === 'user' && /^\s*(\/|<command-)/.test(one.text)),
+      isSearchable,
     )
     const matches = fuzzyFind(messages, query)
     if (matches.length === 0) return { text: `No message matches: ${query}` }
@@ -498,7 +520,7 @@ export const register: Register = on => {
 
     return {
       text: isOn
-        ? 'Auto-pin on: PRs, review status, pending decisions and unfinished threads get pinned.'
+        ? 'Auto-pin on: PRs, review status, pending decisions and open items get pinned.'
         : 'Auto-pin off.',
     }
   })
@@ -595,7 +617,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Decisions, unfinished threads and fixed findings: judged by Haiku at each main-loop turn end.
+  // Decisions, open items and fixed findings: judged by Haiku at each main-loop turn end.
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     const prompt = prompts.get(e.turnId)
@@ -607,10 +629,13 @@ export const register: Register = on => {
       if ((await read($, recap))?.isWhileRunning) await makeRecap($).catch(() => undefined)
     }
 
-    if (e.agentId || e.reason !== 'answer' || !(await read($, autopin))) return result
+    if (e.agentId || e.reason !== 'answer') return result
+    const previousAnswer = lastAnswer
+    lastAnswer = e.answer
+    if (!(await read($, autopin))) return result
 
     const list = await read($, board)
-    const curated = list.filter(one => one.kind === 'decision' || one.kind === 'thread')
+    const curated = list.filter(one => one.kind === 'decision' || one.kind === 'open')
     const openFindings = list.flatMap(pin =>
       (pin.review?.findings ?? []).filter(one => one.isOpen).map(one => `- ${one.id} [${one.severity}] ${one.title} (${pin.text})`),
     )
@@ -624,6 +649,7 @@ export const register: Register = on => {
         `Current pins (you may remove these by id):\n${curated.map(one => `- ${one.id} [${one.kind}] ${one.text}`).join('\n') || '(none)'}`,
         `Open review findings (mark fixed by id):\n${openFindings.join('\n') || '(none)'}`,
         `Previous user prompt:\n${oneLine(previous, 1500) || '(none)'}`,
+        `End of the assistant's previous reply (the latest user prompt answers it):\n${clean(previousAnswer).slice(-800) || '(none)'}`,
         `Latest user prompt:\n${oneLine(prompt ?? '', 1500) || '(continuation)'}`,
         `Assistant's latest reply:\n${clean(e.answer).slice(0, 8000)}`,
       ].join('\n\n'),
@@ -636,10 +662,10 @@ export const register: Register = on => {
     const ops = parseOps(reply.text)
     if (ops.add.length === 0 && ops.remove.length === 0 && ops.fixed.length === 0) return result
 
-    const anchor = ops.add.length > 0 ? await lastReplyAnchor($) : undefined
+    const anchors = ops.add.length > 0 ? await sourceAnchors($, ops.add.map(one => one.source)) : []
     const added: Pin[] = []
-    for (const one of ops.add) {
-      added.push({ id: await newId($), kind: one.kind, text: oneLine(one.text, 60), isMarkdown: false, anchor })
+    for (const [index, one] of ops.add.entries()) {
+      added.push({ id: await newId($), kind: one.kind, text: oneLine(one.text, 60), isMarkdown: false, anchor: anchors[index] })
     }
     await setBoard($, all => {
       const kept = [...all.filter(one => !ops.remove.includes(one.id)), ...added].map(pin =>
@@ -657,7 +683,7 @@ export const register: Register = on => {
       return [
         ...kept.filter(one => one.kind === 'pr' || one.kind === 'review' || one.kind === 'manual'),
         ...cap('decision', MAX_DECISIONS),
-        ...cap('thread', MAX_THREADS),
+        ...cap('open', MAX_OPEN),
       ]
     })
     if (added.length > 0) await showPane($)
@@ -670,7 +696,7 @@ export const register: Register = on => {
     const list = await read($, board)
     const isAutoOn = await read($, autopin)
     const note = await read($, recap)
-    const kinds: PinKind[] = ['pr', 'review', 'decision', 'thread', 'manual']
+    const kinds: PinKind[] = ['pr', 'review', 'decision', 'open', 'manual']
 
     return (
       <Box flexDirection="column">

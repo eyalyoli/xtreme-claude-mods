@@ -32,12 +32,20 @@ To open the pane, run any of these commands, or open it from the panes menu.
 
 ## Auto-pin (when on)
 
-- **Open PR:** pinned when `gh pr create` runs, and unpinned once the PR is merged or closed. Several PRs can be pinned at once.
-- **Review status:** reviews that run in the session are recorded on the PR pin. This covers subagents, `/code-review` and Codex. The pin shows the round count and the highest open severity, e.g. `round 2 · 🟠 highest: high · 2/5 open`.
-- **Needs decision:** review findings or questions that are waiting on you.
-- **Unfinished:** where topic A stopped, when you switched to topic B before A was done.
+The pane groups pins under fixed headings:
 
-Haiku judges decisions, threads and fixed findings at the end of each turn.
+| Group | What lands there |
+|---|---|
+| **Open PRs** | PRs from `gh pr create`. A PR is unpinned once it's merged or closed. Several can be pinned at once |
+| **In review** | Review status for a branch that has no PR yet |
+| **Needs decision** | A question Claude put to you. It's unpinned as soon as you answer it, even with a bare "yes" or "no" |
+| **Open items** | Work still open: what you say remains ("what remains is X", "we'll talk about Y later"), each section of a multi-part reply you haven't handled yet, and topics you left by switching |
+| **Pinned** | What you pinned yourself with `/pin` |
+
+- **One pin per item:** a reply with sections A, B and C gives one pin per section. Finishing A unpins only A.
+- **Review status:** reviews that run in the session are recorded on the PR pin. This covers subagents, `/code-review` and Codex. The pin shows the round count and the highest open severity, e.g. `round 2 · 🟠 highest: high · 2/5 open`.
+- **Jump:** an auto-pin's `↩ jump` goes to the message where the item was stated.
+- **Who decides:** Haiku judges what to pin and unpin at the end of each turn.
 
 ## Idle recap
 

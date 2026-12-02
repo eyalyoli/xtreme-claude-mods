@@ -13,7 +13,7 @@ const IDLE_MS = 5 * 60 * 1000
 const IDLE_CHECK_MS = 30 * 1000
 
 const board = atom({ plugin: 'pin-message-plus', key: 'board' } as const, [])
-const autopin = atom({ plugin: 'pin-message-plus', key: 'autopin' } as const, false)
+const autopin = atom({ plugin: 'pin-message-plus', key: 'autopin' } as const, true)
 const recap = atom({ plugin: 'pin-message-plus', key: 'recap' } as const, null as Recap | null)
 
 // Markdown takes 10000 chars and no control characters but tab and newline.

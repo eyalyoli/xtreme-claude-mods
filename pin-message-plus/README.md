@@ -24,7 +24,7 @@ To update after changing the files: bump `version` in `.claude-plugin/plugin.jso
 | `/pin-note <text>` | Puts your own note at the top of the pane in place of the idle recap |
 | `/pin-note` | Writes the recap right now, without waiting 5 idle minutes. It replaces a note |
 | `/pin-note clear` | Removes the recap or note. The `✕ clear` button on it in the pane does the same |
-| `/pin-auto [on\|off]` | Turns auto-pinning on or off |
+| `/pin-auto [on\|off]` | Turns auto-pinning on or off (on by default) |
 | `/pin-clear` | Clears this conversation's pins and closes the pane |
 | `/pin-clear all` | Also wipes the saved pins of every conversation |
 

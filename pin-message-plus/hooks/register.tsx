@@ -28,6 +28,13 @@ const oneLine = (text: string, limit = 200) => {
   return flat.length <= limit ? flat : `${flat.slice(0, limit - 1).trimEnd()}…`
 }
 
+// Over the limit: the first `head` share of it, then the rest from the end.
+const clip = (flat: string, limit: number, head: number) => {
+  if (flat.length <= limit) return flat
+  const start = Math.floor(limit * head)
+  return `${start > 0 ? `${flat.slice(0, start).trimEnd()} […] ` : '…'}${flat.slice(flat.length - (limit - start)).trimStart()}`
+}
+
 const LABELS: Record<PinKind, string> = {
   pr: 'Open PRs',
   review: 'In review',
@@ -173,11 +180,13 @@ const setRecap = async ($: Engine, change: (current: Recap | null) => Recap | nu
   await save($)
 }
 
-const RECAP_SYSTEM = `The user stepped away from this coding conversation and will read your note when they come back.
-In 1-2 short sentences, say what was last being done and where it stopped, so they can pick up at once.
-Cover only the latest stretch of work, not the whole conversation.
-If the assistant is still working, say what it is doing right now; if it is waiting on the user, say what it is waiting for.
-Reply with the recap only: no heading, no quotes.`
+const RECAP_SYSTEM = `You write a recap note for a user who stepped away from a conversation with an AI assistant. They read it on return to pick up where they left off.
+Write one or two sentences, 40 words at most. Put first where things stand now: what the assistant is doing, or what it is waiting on the user for. Then, only if room remains, the task it belongs to.
+- The latest task is what the user last asked for. Use earlier messages only to understand what short replies like "yes", "do B" or "that one" refer to; never recap finished earlier tasks.
+- If the user's reply does not make clear which option they chose, say so rather than guessing.
+- "Assistant status" tells you whether the assistant is still working or its turn has ended.
+- Refer to the assistant as "Claude" and the user as "you". Never write "I".
+Reply with the note only: no heading, no quotes, no lead-in such as "The last stretch".`
 
 // The idle recap: Haiku over the newest messages. A /pin-note written meanwhile is never overwritten,
 // unless the person asked for this recap (isForced). Resolves whether a recap was written.
@@ -187,16 +196,28 @@ const makeRecap = async ($: Engine, isForced = false) => {
   try {
     const rows = await $.session.messages({ last: 20 })
     if (!Array.isArray(rows)) return false
-    const lines = rows
-      .filter(one => one.text.trim() !== '' && !/^\s*(\/|<command-)/.test(one.text))
-      .map(one => `${one.role}: ${oneLine(one.text, 800)}`)
-    if (lines.length === 0) return false
+    const kept = rows.filter(isSearchable)
+    if (kept.length === 0) return false
+    const lastAssistant = kept.map(one => one.role).lastIndexOf('assistant')
+    // Replies end with their question: keep each message's start and end, and the newest reply's end whole.
+    const lines = kept.map((one, index) => {
+      const flat = clean(one.text).replace(/\s+/g, ' ')
+      const text = index === lastAssistant ? clip(flat, 1500, 0) : clip(flat, 800, 0.4)
+      return `[${index + 1}] ${one.role}: ${text}`
+    })
+    const latestPrompt = oneLine(prompts.get(currentTurn) ?? lastPrompt, 600)
     const wasRunning = isRunning
     const reply = await $.model.complete({
       model: 'haiku',
       system: RECAP_SYSTEM,
-      prompt: `Assistant status: ${wasRunning ? 'STILL WORKING (a turn is running)' : 'idle, its turn has ended'}\n\n${lines.join('\n')}`,
-      maxTokens: 150,
+      prompt: [
+        lines.join('\n'),
+        latestPrompt && `Latest user message: "${latestPrompt}"`,
+        `Assistant status: ${wasRunning ? 'STILL WORKING (a turn is running)' : 'idle, its turn has ended'}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      maxTokens: 90,
       effort: 'low',
       timeoutMs: 15000,
     })
@@ -229,14 +250,17 @@ const titleOf = async ($: Engine, text: string) => {
   const reply = await $.model.complete({
     model: 'haiku',
     system:
-      'Write a title (3-8 words, max 60 characters) for what this text represents, like a heading. ' +
-      'Reply with the title only: no quotes, no trailing period.',
+      'Write a short title for a pinned chat message, so its reader can recognize it in a list. ' +
+      '3-8 words, at most 60 characters, plain text (no markdown, backticks, or quotes), no trailing period.\n' +
+      'Name the main point: what the text concludes, answers, or delivers, usually stated at its start. ' +
+      'Ignore side notes, asides, follow-up offers and closing questions, even when they take up more space. ' +
+      'For a fragment, name what the fragment itself says.\nReply with the title only.',
     prompt: text.slice(0, 8000),
     maxTokens: 40,
     effort: 'low',
     timeoutMs: 8000,
   })
-  const title = reply.isAnswered ? oneLine(reply.text.replace(/^["'#\s]+|["'.\s]+$/g, ''), 60) : ''
+  const title = reply.isAnswered ? oneLine(reply.text.replace(/[`*]/g, '').replace(/^["'#\s]+|["'.\s]+$/g, ''), 60) : ''
   return title || oneLine(text.split('\n')[0] ?? '', 60)
 }
 
@@ -299,12 +323,33 @@ const fuzzyFind = (rows: readonly Row[], query: string) => {
     .map(one => one.row)
 }
 
+// The sentence or line of a message its source words best match: what the item said, for the curator to judge later.
+const DETAIL_MAX = 300
+const detailOf = (text: string, source: string) => {
+  const needles = [...new Set(wordsOf(source))]
+  const parts = clean(text)
+    .split(/\n+|(?<=[\p{Ll}\p{N})"'][.?!])\s+/u)
+    .map(one => one.replace(/[*`#|]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  let best = ''
+  let bestScore = 0
+  for (const part of parts) {
+    const words = wordsOf(part)
+    const score = needles.filter(needle => words.some(word => wordMatches(needle, word))).length
+    if (score > bestScore) [best, bestScore] = [part, score]
+  }
+  return best ? oneLine(best, DETAIL_MAX) : undefined
+}
+
 // Where each new item is stated: the message its source words best match, else the latest reply.
 const sourceAnchors = async ($: Engine, sources: readonly string[]) => {
   const rows = await $.session.messages({ last: SEARCH_DEPTH })
   const searchable = Array.isArray(rows) ? rows.filter(isSearchable) : []
   const fallback = await lastReplyAnchor($)
-  return sources.map(source => (source.trim() ? fuzzyFind(searchable, source)[0]?.uuid : undefined) ?? fallback)
+  return sources.map(source => {
+    const row = source.trim() ? fuzzyFind(searchable, source)[0] : undefined
+    return { anchor: row?.uuid ?? fallback, detail: row ? detailOf(row.text, source) : undefined }
+  })
 }
 
 const showPane = ($: Engine) => $.ui.open({ id: PANE, title: 'Pinned' })
@@ -652,7 +697,7 @@ export const register: Register = on => {
       model: 'haiku',
       system: CURATOR_SYSTEM,
       prompt: [
-        `Current pins (you may remove these by id):\n${curated.map(one => `- ${one.id} [${one.kind}] ${one.text}`).join('\n') || '(none)'}`,
+        `Current pins (you may remove these by id):\n${curated.map(one => `- ${one.id} [${one.kind}] ${one.text}${one.detail ? ` (stated as: "${one.detail}")` : ''}`).join('\n') || '(none)'}`,
         `Open review findings (mark fixed by id):\n${openFindings.join('\n') || '(none)'}`,
         `Previous user prompt:\n${oneLine(previous, 1500) || '(none)'}`,
         `End of the assistant's previous reply (the latest user prompt answers it):\n${clean(previousAnswer).slice(-800) || '(none)'}`,
@@ -671,7 +716,14 @@ export const register: Register = on => {
     const anchors = ops.add.length > 0 ? await sourceAnchors($, ops.add.map(one => one.source)) : []
     const added: Pin[] = []
     for (const [index, one] of ops.add.entries()) {
-      added.push({ id: await newId($), kind: one.kind, text: oneLine(one.text, 60), isMarkdown: false, anchor: anchors[index] })
+      added.push({
+        id: await newId($),
+        kind: one.kind,
+        text: oneLine(one.text, 60),
+        isMarkdown: false,
+        anchor: anchors[index]?.anchor,
+        detail: anchors[index]?.detail,
+      })
     }
     await setBoard($, all => {
       const kept = [...all.filter(one => !ops.remove.includes(one.id)), ...added].map(pin =>

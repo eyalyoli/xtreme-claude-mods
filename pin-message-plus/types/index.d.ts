@@ -26,6 +26,8 @@ export type Pin = {
   review?: Review
   /** The transcript instance to scroll to: a message uuid or a tool_use_id. */
   anchor?: string
+  /** The sentence an auto-pin came from, so the curator judges the item, not its short title. */
+  detail?: string
 }
 
 /** The note at the top of the pane: Haiku's recap after 5 idle minutes, or the person's /note. */

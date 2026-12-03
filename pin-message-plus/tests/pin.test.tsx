@@ -140,6 +140,9 @@ test('pins a created PR, unpins it once merged; curator pins one item per sectio
   await $.turn.start({ turnId: 't3', text: 'yes' })
   await $.turn.complete({ turnId: 't3', answer: 'Posted.', durationMs: 1, isAborted: false, reason: 'answer' })
   expect(curatorPrompts.at(-1)).toContain("End of the assistant's previous reply (the latest user prompt answers it):\nA. … [Q1] Post A as PR comments?")
+  // Each pin goes to the curator with the sentence it came from, not only its short title.
+  expect(curatorPrompts.at(-1)).toContain('Decide: post A as PR comments (stated as: "[Q1] Post A as PR comments?")')
+  expect(curatorPrompts.at(-1)).toContain('Review B: prompt diff (stated as: "B. Prompt diff v14 to v17.")')
 
   // Subagent turns are ignored.
   curatorReply = '{"add":[{"kind":"decision","text":"should not appear"}],"remove":[]}'

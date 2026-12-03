@@ -391,3 +391,24 @@ test('after 5 idle minutes a recap tops the pane, remade when the running turn e
   await $.prompt.submit({ text: 'ok go' })
   expect(await text('check prod logs before backfill')).toBeUndefined()
 })
+
+test('a -p run or the SDK pins nothing, calls no model and saves nothing', async ($, on) => {
+  const data = fakeStore(on, {})
+  let modelCalls = 0
+  on('clock.now', () => ({ value: 5000 }))
+  on('clock.every', () => ({ value: { cancel: () => undefined } }))
+  on('session.id', () => ({ value: 'headless' }))
+  on('command.register', () => ({ value: undefined }))
+  on('model.complete', () => (modelCalls++, { value: { isAnswered: true, text: '{"add":[{"kind":"open","text":"x","source":"x"}]}', usage } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('turn.complete', (_$, e) => ({ text: e.answer }))
+
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: false })
+  await $.turn.start({ turnId: 't1', text: 'park this for later' })
+  await $.turn.complete({ turnId: 't1', answer: 'Noted.', durationMs: 1, isAborted: false, reason: 'answer' })
+
+  expect(modelCalls).toBe(0)
+  expect([...data.keys()]).toEqual([])
+})

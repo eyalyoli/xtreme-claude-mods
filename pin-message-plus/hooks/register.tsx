@@ -122,6 +122,8 @@ let findIndex = 0
 let lastActive = 0
 let isRunning = false
 let isRecapping = false
+// A `-p` run or the SDK: no person to pin for, so the mod stays out of the way and saves nothing.
+let isHeadless = false
 
 // Saved per conversation in the plugin's store, so a resumed conversation gets its pins back.
 const MAX_SAVED = 30
@@ -129,6 +131,7 @@ const SAVED_PREFIX = 'session:'
 type Saved = { board: Pin[]; autopin: boolean; recap?: Recap | null; savedAt: number }
 
 const save = async ($: Engine) => {
+  if (isHeadless) return
   const key = `${SAVED_PREFIX}${await $.session.id()}`
   const saved: Saved = {
     board: await read($, board),
@@ -408,6 +411,8 @@ const extractFindings = async ($: Engine, report: string): Promise<NewFinding[] 
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    isHeadless = !e.isInteractive
+    if (isHeadless) return next(e)
     await $.command.register({
       name: 'pin',
       description: "Pin the selected text, the newest message containing <words>, or Claude's last response",
@@ -620,6 +625,7 @@ export const register: Register = on => {
   // Decisions, open items and fixed findings: judged by Haiku at each main-loop turn end.
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    if (isHeadless) return result
     const prompt = prompts.get(e.turnId)
     prompts.delete(e.turnId)
 
@@ -710,7 +716,11 @@ export const register: Register = on => {
             <Text dimColor>clears when you write in the chat</Text>
           </Box>
         )}
-        {isAutoOn && <Text dimColor>auto-pin on</Text>}
+        {isAutoOn && (
+          <Box marginBottom={1}>
+            <Text dimColor>auto-pin on</Text>
+          </Box>
+        )}
         {list.length === 0 && <Text dimColor>Nothing pinned. Run /pin or /pin-auto.</Text>}
         {kinds
           .filter(kind => list.some(one => one.kind === kind))
@@ -720,7 +730,7 @@ export const register: Register = on => {
               {list
                 .filter(one => one.kind === kind)
                 .map(pin => (
-                  <Box flexDirection="column">
+                  <Box flexDirection="column" marginTop={1}>
                     <Box flexDirection="row" gap={2}>
                       {pin.anchor && (
                         <Button

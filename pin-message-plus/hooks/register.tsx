@@ -731,6 +731,8 @@ export const register: Register = on => {
                 .filter(one => one.kind === kind)
                 .map(pin => (
                   <Box flexDirection="column" marginTop={1}>
+                    {pin.isMarkdown ? <Markdown text={pin.text} /> : <Text>{pin.text}</Text>}
+                    {pin.review && <Text dimColor>{`  ${reviewStatus(pin.review)}`}</Text>}
                     <Box flexDirection="row" gap={2}>
                       {pin.anchor && (
                         <Button
@@ -752,8 +754,6 @@ export const register: Register = on => {
                         onPress={() => setBoard($, all => all.filter(one => one.id !== pin.id))}
                       />
                     </Box>
-                    {pin.isMarkdown ? <Markdown text={pin.text} /> : <Text>{pin.text}</Text>}
-                    {pin.review && <Text dimColor>{`  ${reviewStatus(pin.review)}`}</Text>}
                   </Box>
                 ))}
             </Box>

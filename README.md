@@ -5,7 +5,7 @@ Mods for [Claude Code](https://claude.com/claude-code). Each folder is a separat
 | Mod | What it does |
 |---|---|
 | [pin-message-plus](pin-message-plus/) | A Pinned pane beside the chat: pin messages, auto-pin open PRs and pending decisions, and get a recap of where you stopped after you've been idle |
-| [mobile-mode](mobile-mode/) | Short, one-question-at-a-time, screen- and speech-friendly replies when you work from your phone (`/phone on\|off\|auto`) |
+| [mobile-mode](mobile-mode/) | One-thing-at-a-time replies for when your attention is limited: `/phone` for phone screens and text-to-speech, `/tired` for dead-simple replies with visuals |
 
 ## Install a mod
 

@@ -415,3 +415,77 @@ test('a -p run or the SDK pins nothing, calls no model and saves nothing', async
   expect(modelCalls).toBe(0)
   expect([...data.keys()]).toEqual([])
 })
+
+test('items about a tracked PR show under it, newest 3, with the review report jump; the rest stay in their sections', async ($, on) => {
+  const URL = 'https://github.com/acme/app/pull/42'
+  let prState = 'OPEN'
+  let curatorReply = '{"add":[],"remove":[]}'
+  const curatorPrompts: string[] = []
+
+  on('clock.now', () => ({ value: 1000 }))
+  on('session.id', () => ({ value: 's1' }))
+  const data = fakeStore(on)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('process.run', (_$, e) =>
+    e.argv[1] === 'pr'
+      ? { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ number: 42, title: 'Add flag', state: prState, url: URL, headRefName: 'flag' }) } }
+      : { value: { exitCode: 0, stderr: '', stdout: 'flag\n' } },
+  )
+  on('model.complete', (_$, e) => (curatorPrompts.push(e.prompt), { value: { isAnswered: true, text: curatorReply, usage } }))
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('session.messages', () => ({ value: [{ role: 'assistant', text: 'Round 1 found F1.', toolUses: [], uuid: 'm1' }] }))
+  on('turn.complete', (_$, e) => ({ text: e.answer }))
+  on('tool.call', (_$, e) => ({ result: {}, text: e.tool === 'Bash' && e.command.includes('create') ? `Created ${URL}` : 'ok' }))
+
+  await $.tool.call({ tool: 'Bash', command: 'gh pr create --title "Add flag"' })
+  await $.tool.call({
+    tool: 'ReportFindings',
+    tool_use_id: 'rf1',
+    findings: [{ file: 'a.ts', summary: 'F1 injection', failure_scenario: 'x', severity: 'important' }],
+  } as any)
+
+  curatorReply = JSON.stringify({
+    add: [
+      { kind: 'decision', text: 'Decide: how to fix F1', source: 'found F1', pr: 42 },
+      { kind: 'open', text: 'Answer comment 1', source: 'found F1', pr: '42' },
+      { kind: 'open', text: 'Answer comment 2', source: 'found F1', pr: 42 },
+      { kind: 'open', text: 'Answer comment 3', source: 'found F1', pr: 42 },
+      { kind: 'open', text: 'General thing', source: 'found F1' },
+      { kind: 'open', text: 'Unknown PR', source: 'found F1', pr: 99 },
+    ],
+    remove: [],
+  })
+  await $.turn.start({ turnId: 't1', text: 'review 42' })
+  await $.turn.complete({ turnId: 't1', answer: 'Round 1 found F1.', durationMs: 1, isAborted: false, reason: 'answer' })
+  expect(curatorPrompts.at(-1)).toContain('Tracked PRs:\n- #42 Add flag')
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Newest 3 under the PR; the oldest dropped.
+  expect(await ui.find({ type: 'Text', text: '• Answer comment 3' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '• Answer comment 1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '❓ Decide: how to fix F1' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Needs decision' })).toBeUndefined()
+  // Not about a tracked PR: its usual section.
+  expect(await ui.find({ type: 'Text', text: 'Open items' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'General thing' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Unknown PR' })).toBeDefined()
+  // The review status jumps to the round's report.
+  expect(await ui.find({ type: 'Button', key: 'review:' + ((data.get('session:s1') as any).board as any[]).find(p => p.kind === 'pr').id })).toBeDefined()
+  await ui.unmount()
+
+  // The PR's own jump goes to its newest news, not its creation.
+  expect(((data.get('session:s1') as any).board as any[]).find(p => p.kind === 'pr').anchor).toBe('m1')
+
+  // The curator sees which PR each item is about.
+  curatorReply = '{"add":[],"remove":[]}'
+  await $.turn.start({ turnId: 't2', text: 'ok' })
+  await $.turn.complete({ turnId: 't2', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
+  expect(curatorPrompts.at(-1)).toContain('[open] (PR #42) Answer comment 1')
+
+  // Merged: the PR goes with its items; the general ones stay.
+  prState = 'MERGED'
+  await $.tool.call({ tool: 'Bash', command: 'gh pr merge 42 --squash' })
+  const left = ((data.get('session:s1') as any).board as any[]).map(p => p.text)
+  expect(left).toEqual(['General thing', 'Unknown PR'])
+})

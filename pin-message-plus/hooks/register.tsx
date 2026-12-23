@@ -7,6 +7,7 @@ const PANE = 'pins'
 const POLL_MS = 3 * 60 * 1000
 const MAX_OPEN = 8
 const MAX_DECISIONS = 5
+const MAX_PER_PR = 3
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/
 const REVIEW_HINT = /\breview|\baudit/i
 const IDLE_MS = 5 * 60 * 1000
@@ -71,6 +72,7 @@ Adding:
 - Do not pin the assistant's own side remarks, caveats, ideas or findings unless they are put to the user as a question.
 - Do not pin finished work, an explanation the user asked for and got, or a PR being opened (PRs are tracked separately).
 - Never add a pin that duplicates an existing one, even worded differently.
+- "pr": when the item is work on one of the tracked PRs (a review result to act on, a question on how to fix its issue, a comment to answer), that PR's number. Leave it out for anything else, including a topic that only shares words with a PR's title.
 Removing:
 - Remove a "decision" pin as soon as the user answers it in any way: yes, no, a different choice, or a new instruction that settles it.
 - Remove an "open" pin when the exchange shows that item done, covered, or dropped by the user.
@@ -82,7 +84,7 @@ Format:
 - "text": a short title naming the item, 3-8 words, max 60 characters (e.g. "Review B: prompt diff v14→v17", "Decide: post A1–A7 or hand off").
 - "source": 2-6 distinctive words copied verbatim from the message where the item is stated, so it can be found again.
 - Most turns need no change.
-Reply with JSON only: {"add":[{"kind":"decision"|"open","text":"...","source":"..."}],"remove":["<pin id>"],"fixed":["<finding id>"]}`
+Reply with JSON only: {"add":[{"kind":"decision"|"open","text":"...","source":"...","pr":<number, optional>}],"remove":["<pin id>"],"fixed":["<finding id>"]}`
 
 const EXTRACT_SYSTEM = `You read the report of a code reviewer (a subagent, /code-review, or Codex).
 Extract its findings. Severity scale: critical, high, medium, low. Map the reviewer's own words: blocker/critical -> critical; important/major/bug -> high; medium/moderate/pre-existing -> medium; minor/nit/style -> low.
@@ -99,7 +101,11 @@ const jsonOf = (text: string): Record<string, unknown> | undefined => {
   }
 }
 
-type CuratorOps = { add: { kind: 'decision' | 'open'; text: string; source: string }[]; remove: string[]; fixed: string[] }
+type CuratorOps = {
+  add: { kind: 'decision' | 'open'; text: string; source: string; pr?: number }[]
+  remove: string[]
+  fixed: string[]
+}
 
 const parseOps = (text: string): CuratorOps => {
   const raw = jsonOf(text) ?? {}
@@ -107,7 +113,12 @@ const parseOps = (text: string): CuratorOps => {
   return {
     add: (Array.isArray(raw.add) ? raw.add : [])
       .filter(one => (one?.kind === 'decision' || one?.kind === 'open') && typeof one.text === 'string')
-      .map(one => ({ kind: one.kind, text: one.text, source: typeof one.source === 'string' ? one.source : '' })),
+      .map(one => ({
+        kind: one.kind,
+        text: one.text,
+        source: typeof one.source === 'string' ? one.source : '',
+        pr: Number.isInteger(Number(one.pr)) && one.pr !== null && one.pr !== '' ? Number(one.pr) : undefined,
+      })),
     remove: strings(raw.remove),
     fixed: strings(raw.fixed),
   }
@@ -392,7 +403,8 @@ const pollPrs = async ($: Engine) => {
   for (const pin of prPins) {
     const url = pin.prUrl ?? ''
     const pr = await viewPr($, url)
-    if (pr && pr.state !== 'OPEN') await setBoard($, list => list.filter(one => one.prUrl !== url))
+    // The PR goes with every item about it.
+    if (pr && pr.state !== 'OPEN') await setBoard($, list => list.filter(one => one.prUrl !== url && one.aboutPr !== url))
   }
 }
 
@@ -430,9 +442,10 @@ const recordRound = async ($: Engine, hint: string, found: NewFinding[], mode: '
       const before = pin.review
       const sameRound = before !== undefined && before.roundTurn === currentTurn && currentTurn !== ''
       const review: Review = sameRound
-        ? { ...before, findings: mode === 'merge' ? [...before.findings, ...findings] : findings }
-        : { rounds: (before?.rounds ?? 0) + 1, findings, roundTurn: currentTurn }
-      return { ...pin, review, anchor: pin.anchor ?? anchor }
+        ? { ...before, findings: mode === 'merge' ? [...before.findings, ...findings] : findings, anchor: anchor ?? before.anchor }
+        : { rounds: (before?.rounds ?? 0) + 1, findings, roundTurn: currentTurn, anchor }
+      // A PR's jump goes to its newest news: its creation may be compacted away or in another session.
+      return { ...pin, review, anchor: pin.kind === 'pr' ? (anchor ?? pin.anchor) : (pin.anchor ?? anchor) }
     }),
   )
   await showPane($)
@@ -692,12 +705,15 @@ export const register: Register = on => {
     )
     const previous = lastPrompt
     if (prompt) lastPrompt = prompt
+    const prNumber = (url?: string) => Number(url?.match(/\/pull\/(\d+)/)?.[1] ?? NaN)
+    const tracked = list.filter(one => one.kind === 'pr' && one.prUrl)
 
     const reply = await $.model.complete({
       model: 'haiku',
       system: CURATOR_SYSTEM,
       prompt: [
-        `Current pins (you may remove these by id):\n${curated.map(one => `- ${one.id} [${one.kind}] ${one.text}${one.detail ? ` (stated as: "${one.detail}")` : ''}`).join('\n') || '(none)'}`,
+        `Tracked PRs:\n${tracked.map(one => `- #${prNumber(one.prUrl)} ${oneLine(one.text.replace(/^\[#\d+ |\]\(.*$/g, ''), 100)}`).join('\n') || '(none)'}`,
+        `Current pins (you may remove these by id):\n${curated.map(one => `- ${one.id} [${one.kind}]${one.aboutPr ? ` (PR #${prNumber(one.aboutPr)})` : ''} ${one.text}${one.detail ? ` (stated as: "${one.detail}")` : ''}`).join('\n') || '(none)'}`,
         `Open review findings (mark fixed by id):\n${openFindings.join('\n') || '(none)'}`,
         `Previous user prompt:\n${oneLine(previous, 1500) || '(none)'}`,
         `End of the assistant's previous reply (the latest user prompt answers it):\n${clean(previousAnswer).slice(-800) || '(none)'}`,
@@ -723,10 +739,14 @@ export const register: Register = on => {
         isMarkdown: false,
         anchor: anchors[index]?.anchor,
         detail: anchors[index]?.detail,
+        aboutPr: tracked.find(pr => one.pr !== undefined && prNumber(pr.prUrl) === one.pr)?.prUrl,
       })
     }
     await setBoard($, all => {
-      const kept = [...all.filter(one => !ops.remove.includes(one.id)), ...added].map(pin =>
+      const kept = [...all.filter(one => !ops.remove.includes(one.id)), ...added].map(pin => {
+        const news = pin.kind === 'pr' ? added.filter(one => one.aboutPr === pin.prUrl && one.anchor).at(-1)?.anchor : undefined
+        return news ? { ...pin, anchor: news } : pin
+      }).map(pin =>
         pin.review
           ? {
               ...pin,
@@ -737,9 +757,13 @@ export const register: Register = on => {
             }
           : pin,
       )
-      const cap = (kind: PinKind, max: number) => kept.filter(one => one.kind === kind).slice(-max)
+      // Items about a PR: its newest few. The rest: capped per kind.
+      const prUrls = new Set(kept.flatMap(one => (one.kind === 'pr' && one.prUrl ? [one.prUrl] : [])))
+      const isUnderPr = (pin: Pin) => pin.aboutPr !== undefined && prUrls.has(pin.aboutPr)
+      const cap = (kind: PinKind, max: number) => kept.filter(one => one.kind === kind && !isUnderPr(one)).slice(-max)
       return [
         ...kept.filter(one => one.kind === 'pr' || one.kind === 'review' || one.kind === 'manual'),
+        ...[...prUrls].flatMap(url => kept.filter(one => isUnderPr(one) && one.aboutPr === url).slice(-MAX_PER_PR)),
         ...cap('decision', MAX_DECISIONS),
         ...cap('open', MAX_OPEN),
       ]
@@ -755,6 +779,30 @@ export const register: Register = on => {
     const isAutoOn = await read($, autopin)
     const note = await read($, recap)
     const kinds: PinKind[] = ['pr', 'review', 'decision', 'open', 'manual']
+    // Items about a PR on the board show under that PR; the rest stay in their own sections.
+    const prUrls = new Set(list.flatMap(one => (one.kind === 'pr' && one.prUrl ? [one.prUrl] : [])))
+    const isUnderPr = (pin: Pin) => pin.aboutPr !== undefined && prUrls.has(pin.aboutPr)
+    const jump = (key: string, anchor: string) => (
+      <Button
+        key={key}
+        plain
+        dimColor
+        label="↩ jump"
+        onPress={async () => {
+          const moved = await $.ui.scroll({ to: { requestId: anchor }, block: 'start' })
+          if (moved.deny) $.ui.toast(`Can't jump there: ${moved.deny}`)
+        }}
+      />
+    )
+    const unpin = (pin: Pin) => (
+      <Button
+        key={`unpin:${pin.id}`}
+        plain
+        dimColor
+        label="✕ unpin"
+        onPress={() => setBoard($, all => all.filter(one => one.id !== pin.id))}
+      />
+    )
 
     return (
       <Box flexDirection="column">
@@ -775,37 +823,36 @@ export const register: Register = on => {
         )}
         {list.length === 0 && <Text dimColor>Nothing pinned. Run /pin or /pin-auto.</Text>}
         {kinds
-          .filter(kind => list.some(one => one.kind === kind))
+          .filter(kind => list.some(one => one.kind === kind && !isUnderPr(one)))
           .map(kind => (
             <Box flexDirection="column" marginBottom={1}>
               <Text bold>{LABELS[kind]}</Text>
               {list
-                .filter(one => one.kind === kind)
+                .filter(one => one.kind === kind && !isUnderPr(one))
                 .map(pin => (
                   <Box flexDirection="column" marginTop={1}>
                     {pin.isMarkdown ? <Markdown text={pin.text} /> : <Text>{pin.text}</Text>}
-                    {pin.review && <Text dimColor>{`  ${reviewStatus(pin.review)}`}</Text>}
+                    {pin.review && (
+                      <Box flexDirection="row" gap={2}>
+                        <Text dimColor>{`  ${reviewStatus(pin.review)}`}</Text>
+                        {pin.review.anchor && jump(`review:${pin.id}`, pin.review.anchor)}
+                      </Box>
+                    )}
                     <Box flexDirection="row" gap={2}>
-                      {pin.anchor && (
-                        <Button
-                          key={`jump:${pin.id}`}
-                          plain
-                          dimColor
-                          label="↩ jump"
-                          onPress={async () => {
-                            const moved = await $.ui.scroll({ to: { requestId: pin.anchor! }, block: 'start' })
-                            if (moved.deny) $.ui.toast(`Can't jump there: ${moved.deny}`)
-                          }}
-                        />
-                      )}
-                      <Button
-                        key={`unpin:${pin.id}`}
-                        plain
-                        dimColor
-                        label="✕ unpin"
-                        onPress={() => setBoard($, all => all.filter(one => one.id !== pin.id))}
-                      />
+                      {pin.anchor && jump(`jump:${pin.id}`, pin.anchor)}
+                      {unpin(pin)}
                     </Box>
+                    {list
+                      .filter(one => pin.prUrl !== undefined && one.aboutPr === pin.prUrl)
+                      .map(item => (
+                        <Box flexDirection="column" marginTop={1} paddingLeft={2}>
+                          <Text>{`${item.kind === 'decision' ? '❓' : '•'} ${item.text}`}</Text>
+                          <Box flexDirection="row" gap={2} paddingLeft={2}>
+                            {item.anchor && jump(`jump:${item.id}`, item.anchor)}
+                            {unpin(item)}
+                          </Box>
+                        </Box>
+                      ))}
                   </Box>
                 ))}
             </Box>

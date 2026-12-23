@@ -36,7 +36,7 @@ The pane groups pins under fixed headings:
 
 | Group | What lands there |
 |---|---|
-| **Open PRs** | PRs from `gh pr create`. A PR is unpinned once it's merged or closed. Several can be pinned at once |
+| **Open PRs** | PRs from `gh pr create`. A PR is unpinned, together with its items, once it's merged or closed. Several can be pinned at once. Decisions and open items about a PR (a review result to act on, how to fix an issue, a comment to answer) show under that PR, its newest 3 |
 | **In review** | Review status for a branch that has no PR yet |
 | **Needs decision** | A question Claude put to you. It's unpinned as soon as you answer it, even with a bare "yes" or "no" |
 | **Open items** | Work still open: what you say remains ("what remains is X", "we'll talk about Y later"), each section of a multi-part reply you haven't handled yet, and topics you left by switching |
@@ -44,7 +44,7 @@ The pane groups pins under fixed headings:
 
 - **One pin per item:** a reply with sections A, B and C gives one pin per section. Finishing A unpins only A.
 - **Review status:** reviews that run in the session are recorded on the PR pin. This covers subagents, `/code-review` and Codex. The pin shows the round count and the highest open severity, e.g. `round 2 · 🟠 highest: high · 2/5 open`.
-- **Jump:** an auto-pin's `↩ jump` goes to the message where the item was stated.
+- **Jump:** an auto-pin's `↩ jump` goes to the message where the item was stated. A PR's own jump goes to its newest item or review report; its review status line jumps to the latest round's report.
 - **Who decides:** Haiku judges what to pin and unpin at the end of each turn.
 
 ## Idle recap

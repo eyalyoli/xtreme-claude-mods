@@ -11,6 +11,8 @@ export type Review = {
   findings: Finding[]
   /** The main-loop turn that recorded the latest round: reviews in the same turn are one round. */
   roundTurn?: string
+  /** The latest round's report: where its jump goes. */
+  anchor?: string
 }
 
 export type Pin = {
@@ -28,6 +30,8 @@ export type Pin = {
   anchor?: string
   /** The sentence an auto-pin came from, so the curator judges the item, not its short title. */
   detail?: string
+  /** The PR a 'decision' or 'open' pin is about: shown under that PR's pin. */
+  aboutPr?: string
 }
 
 /** The note at the top of the pane: Haiku's recap after 5 idle minutes, or the person's /note. */

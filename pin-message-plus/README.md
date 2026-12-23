@@ -39,7 +39,7 @@ The pane groups pins under fixed headings:
 | **Open PRs** | PRs from `gh pr create`. A PR is unpinned, together with its items, once it's merged or closed. Several can be pinned at once. Decisions and open items about a PR (a review result to act on, how to fix an issue, a comment to answer) show under that PR, its newest 3 |
 | **In review** | Review status for a branch that has no PR yet |
 | **Needs decision** | A question Claude put to you. It's unpinned as soon as you answer it, even with a bare "yes" or "no" |
-| **Open items** | Work still open: what you say remains ("what remains is X", "we'll talk about Y later"), each section of a multi-part reply you haven't handled yet, and topics you left by switching |
+| **Open items** | Work still open: what you say remains ("what remains is X", "we'll talk about Y later"), each section of a multi-part reply you haven't handled yet, and topics you left by switching. When part of an item is done, its pin is replaced by one naming only what remains; a small remainder that waits on another ticket or person just unpins it |
 | **Pinned** | What you pinned yourself with `/pin` |
 
 - **One pin per item:** a reply with sections A, B and C gives one pin per section. Finishing A unpins only A.

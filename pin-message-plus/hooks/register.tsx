@@ -76,6 +76,9 @@ Adding:
 Removing:
 - Remove a "decision" pin as soon as the user answers it in any way: yes, no, a different choice, or a new instruction that settles it.
 - Remove an "open" pin when the exchange shows that item done, covered, or dropped by the user.
+- Partly done: when only part of an item is done, the board must show only what remains.
+  - If what remains is small and waits on another ticket, team or person ("X later, after T#295"), the item counts as done: remove its pin.
+  - Otherwise remove its pin and add one new pin naming only what remains, with "source" taken from where the remainder was last stated. When unsure which case applies, use this one.
 - Remove ONLY the pins whose own item was closed. A change of direction, a "no", or a new task does not close the other pins: keep them.
 - When the user states what remains, make the board match what they said: remove pins they did not list.
 Code review:
